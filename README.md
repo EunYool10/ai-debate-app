@@ -89,6 +89,40 @@ ai-debate-app/
 
 ## ☁️ 5. Render로 인터넷에 호스팅하기
 
+배포 방법은 두 가지입니다. **A. CMD 스크립트** 또는 **B. 웹 대시보드**.
+
+### A. CMD로 배포 (권장)
+
+프로젝트 폴더에서 다음 한 줄을 실행하세요.
+
+```cmd
+deploy.cmd
+```
+
+스크립트가 순서대로 처리합니다.
+
+1. Render CLI 설치 (없으면 자동 다운로드)
+2. `render login` — 브라우저가 한 번 열립니다 (계정 승인은 CMD로 대체할 수 없습니다)
+3. 워크스페이스 선택
+4. `.env` 에서 `GEMINI_API_KEY` 를 읽어 옵니다 (없으면 입력 요청)
+5. `render services create` 로 웹 서비스 생성 및 배포 시작
+
+> ⚠️ **키는 생성할 때 넣어야 합니다.** `render services update` 에는 환경 변수 플래그가 없어서,
+> 나중에 키를 추가하려면 대시보드의 Environment 탭을 써야 합니다.
+
+배포 후 자주 쓰는 명령:
+
+```cmd
+set PATH=%LOCALAPPDATA%\render-cli;%PATH%
+
+render services -o text                        :: 서비스 목록과 상태
+render logs --resources ai-debate-app --tail   :: 로그 실시간 보기
+render deploys list ai-debate-app -o text      :: 배포 이력
+git push                                       :: 재배포 (auto-deploy)
+```
+
+### B. 웹 대시보드로 배포
+
 이 저장소에는 Render 배포 설정(`render.yaml`)이 포함되어 있어, GitHub 저장소만 연결하면 바로 배포됩니다.
 
 ### 배포 단계
