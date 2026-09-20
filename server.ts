@@ -10,6 +10,9 @@ import { generate100Articles, pick10RandomArticles } from './src/articlePool';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+// Render는 NODE_ENV를 직접 넣지 않아도 RENDER=true를 항상 설정한다.
+// 대시보드에서 NODE_ENV를 빠뜨려도 프로덕션으로 동작하도록 두 가지를 모두 본다.
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
 app.use(express.json());
 
@@ -392,7 +395,7 @@ app.get('/api/health', (_req, res) => {
 // Endpoint to download the entire application folder as a ready-to-run ZIP
 app.get('/api/download-zip', (_req, res) => {
   // Disabled on public deployments: the archive would include .env (Gemini API key).
-  if (process.env.NODE_ENV === 'production') {
+  if (IS_PRODUCTION) {
     return res.status(403).json({ error: '배포 환경에서는 소스 다운로드가 비활성화되어 있습니다.' });
   }
   try {
@@ -1167,7 +1170,7 @@ ${transcript || '(발언 기록 없음)'}
 // ---------------- SERVER BOOT ----------------
 
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1175,6 +1178,12 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    if (!fs.existsSync(path.join(distPath, 'index.html'))) {
+      console.error(
+        '[치명적] dist/index.html 이 없습니다. 빌드 명령이 실행되지 않았습니다.\n' +
+        '         호스팅 서비스의 Build Command를 "npm run render-build" 로 설정하세요.'
+      );
+    }
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
