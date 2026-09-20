@@ -117,20 +117,26 @@ async function triggerAiDebaterSpeech(code: string, phaseIndex: number) {
   const currentPhase = DEBATE_PHASES[phaseIndex];
   if (!currentPhase) return;
 
-  // Check if an AI debater exists for this phase's team
-  const aiEntry = Object.entries(room.participants).find(
+  // 입론 단계에서는 해당 단계의 팀만 발언한다.
+  // 반론 단계 진입(3단계)에서는 AI가 자기 입장에서 먼저 반론을 열어 대화를 시작한다.
+  let aiEntry = Object.entries(room.participants).find(
     ([, p]) => p.isAI && p.team === currentPhase.team
   );
+  if (!aiEntry && phaseIndex === 2) {
+    aiEntry = Object.entries(room.participants).find(([, p]) => p.isAI);
+  }
   if (!aiEntry) return;
 
   const [aiId, aiParticipant] = aiEntry;
+  // 말풍선 색과 논조는 단계 이름이 아니라 AI 자신의 입장을 따라간다.
+  const aiTeam: Team = aiParticipant.team || currentPhase.team;
 
   // Show thinking state
   room.aiThinking = true;
   broadcastRoom(code);
 
-  const isOpening = phaseIndex === 0 || phaseIndex === 1;
-  const isCon = currentPhase.team === 'con';
+  const isOpening = isOpeningPhase(phaseIndex);
+  const isCon = aiTeam === 'con';
   const opponentTeam: Team = isCon ? 'pro' : 'con';
 
   const opponentMessages = (room.messages || []).filter(
@@ -161,7 +167,7 @@ async function triggerAiDebaterSpeech(code: string, phaseIndex: number) {
   }
 
   if (!speech) {
-    speech = getSmartFallbackSpeech(currentPhase.team, room.topic, isOpening, lastOpponentMsg);
+    speech = getSmartFallbackSpeech(aiTeam, room.topic, isOpening, lastOpponentMsg);
   }
 
   // Double check room status before adding message
@@ -170,8 +176,90 @@ async function triggerAiDebaterSpeech(code: string, phaseIndex: number) {
     roomNow.aiThinking = false;
     roomNow.messages.push({
       clientId: aiId,
-      senderName: aiParticipant.name || '🤖 AI 토론자',
-      team: currentPhase.team,
+      senderName: aiParticipant.name || AI_DEBATER_NAME,
+      team: aiTeam,
+      text: speech,
+      ts: Date.now(),
+    });
+    broadcastRoom(code);
+
+    // 입론은 한 번씩 주고받는 구조다. AI 입론이 끝나면 곧바로 다음 순서로 넘겨
+    // 사용자가 타이머가 끝날 때까지 기다리지 않도록 한다.
+    if (isOpening) {
+      setTimeout(() => {
+        const r = rooms.get(code);
+        if (r && r.phase === 'debate' && r.debateIndex === phaseIndex) {
+          advanceDebatePhase(code);
+        }
+      }, 2000);
+    }
+  }
+}
+
+// 반론 단계에서 사용자가 발언할 때마다 AI 토론자가 이어서 답한다.
+// 사용자가 연속으로 여러 번 반박해도 각각에 답할 수 있도록 동시 처리를 허용한다.
+const aiReplyInFlight = new Map<string, number>();
+
+async function triggerAiRebuttalReply(code: string, userText: string, userTeam: Team) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'debate') return;
+
+  const aiEntry = Object.entries(room.participants).find(([, p]) => p.isAI);
+  if (!aiEntry) return;
+
+  const [aiId, aiParticipant] = aiEntry;
+  const aiTeam: Team = aiParticipant.team === 'pro' ? 'pro' : 'con';
+  // 같은 편이면 반박할 이유가 없다 (정상 흐름에서는 발생하지 않는다).
+  if (aiTeam === userTeam) return;
+
+  aiReplyInFlight.set(code, (aiReplyInFlight.get(code) || 0) + 1);
+  room.aiThinking = true;
+  broadcastRoom(code);
+
+  const recent = (room.messages || [])
+    .filter(m => !m.sys)
+    .slice(-8)
+    .map(m => `[${m.team === 'pro' ? '찬성' : '반대'}] ${m.senderName}: ${m.text}`)
+    .join('\n');
+
+  let speech = '';
+
+  if (!isAuthFailed) {
+    const prompt = `당신은 ${aiTeam === 'pro' ? '찬성측' : '반대측'} AI 토론자입니다.
+토론 주제: "${room.topic}"
+현재 단계: 반론 (자유 토론)
+
+[최근 대화]
+${recent || '(이전 발언 없음)'}
+
+상대측(${userTeam === 'pro' ? '찬성' : '반대'})의 마지막 발언: "${userText}"
+
+규칙:
+- 위 마지막 발언에 직접 답하세요. 일반론이 아니라 상대가 실제로 꺼낸 내용을 짚어야 합니다.
+- ${aiTeam === 'pro' ? '찬성' : '반대'} 입장을 끝까지 일관되게 유지하세요.
+- 2~3문장의 자연스러운 한국어로 작성하세요.
+- 마지막에 상대에게 되묻는 질문을 한 문장 덧붙이면 좋습니다.`;
+
+    const aiText = await callGeminiSafe({ contents: prompt });
+    if (aiText) {
+      speech = aiText.trim();
+    }
+  }
+
+  if (!speech) {
+    speech = getSmartFallbackSpeech(aiTeam, room.topic, false, userText);
+  }
+
+  const roomNow = rooms.get(code);
+  const left = Math.max(0, (aiReplyInFlight.get(code) || 1) - 1);
+  aiReplyInFlight.set(code, left);
+
+  if (roomNow && roomNow.phase === 'debate') {
+    roomNow.aiThinking = left > 0;
+    roomNow.messages.push({
+      clientId: aiId,
+      senderName: aiParticipant.name || AI_DEBATER_NAME,
+      team: aiTeam,
       text: speech,
       ts: Date.now(),
     });
@@ -223,6 +311,47 @@ export const DEBATE_PHASES = [
   { label: '찬성측 반론', team: 'pro' as Team, duration: 300 },
   { label: '반대측 반론', team: 'con' as Team, duration: 300 },
 ];
+
+const AI_DEBATER_ID = 'ai-debater-bot';
+const AI_DEBATER_NAME = '🤖 AI 토론자';
+
+function isOpeningPhase(index: number): boolean {
+  return index === 0 || index === 1;
+}
+
+function isRebuttalPhase(index: number): boolean {
+  return index >= 2;
+}
+
+// 사람 참가자가 고른 입장의 반대편으로 AI 토론자를 자동 배정한다.
+// 사람이 양쪽에 모두 있으면 AI는 빠진다. 사용자와 AI가 같은 편이 되는 경우는 없다.
+function syncAiDebater(room: RoomData) {
+  const humanTeams = new Set<Team>();
+  Object.values(room.participants).forEach(p => {
+    if (!p.isAI && p.team) humanTeams.add(p.team);
+  });
+
+  if (humanTeams.size === 1) {
+    const userTeam = [...humanTeams][0];
+    room.participants[AI_DEBATER_ID] = {
+      name: AI_DEBATER_NAME,
+      team: userTeam === 'pro' ? 'con' : 'pro',
+      isHost: false,
+      isAI: true,
+    };
+  } else {
+    delete room.participants[AI_DEBATER_ID];
+  }
+}
+
+// 입론을 끝내겠다는 '선언'만 인식한다.
+// "10년 이상 걸립니다", "비용이 그 이상입니다만" 처럼 문장 중간에 섞인 '이상'은 잡지 않도록
+// 문장 끝에 오는 종료 선언만 매칭한다.
+const OPENING_END_RE = /(?:이상\s*입니다|이상\s*이었습니다|이상\s*하겠습니다|이상으로\s*(?:입론을\s*)?(?:발언을\s*)?마치겠습니다|(?:입론|발언)을?\s*마치겠습니다|(?:입론|발언)을?\s*마칩니다)\s*[.!?~…\s]*$/;
+
+function isOpeningEndSignal(text: string): boolean {
+  return OPENING_END_RE.test((text || '').trim());
+}
 
 // Room In-Memory Storage
 const rooms = new Map<string, RoomData>();
@@ -442,26 +571,8 @@ app.post('/api/rooms/:code/team', (req, res) => {
   if (room.participants[clientId]) {
     room.participants[clientId].team = team;
 
-    // 사용자 요청: 참여자가 찬성을 참여하면 AI 토론자가 반대팀으로 강제적으로 참여
-    // (반대로 반대를 참여하면 찬성팀으로 강제 참여)
-    const aiId = 'ai-debater-bot';
-    if (team === 'pro') {
-      room.participants[aiId] = {
-        name: '🤖 AI 토론자',
-        team: 'con',
-        isHost: false,
-        isAI: true,
-      };
-    } else if (team === 'con') {
-      room.participants[aiId] = {
-        name: '🤖 AI 토론자',
-        team: 'pro',
-        isHost: false,
-        isAI: true,
-      };
-    } else {
-      delete room.participants[aiId];
-    }
+    // 사용자가 고른 입장의 반대편으로 AI 토론자를 자동 배정한다.
+    syncAiDebater(room);
 
     broadcastRoom(code);
   }
@@ -713,13 +824,15 @@ app.post('/api/rooms/:code/start-debate', (req, res) => {
     return;
   }
 
-  // Ensure participants have teams (split evenly if unassigned)
-  const ids = Object.keys(room.participants);
-  ids.forEach((id, idx) => {
+  // Ensure human participants have teams (split evenly if unassigned).
+  // AI는 여기서 배정하지 않는다 — 아래 syncAiDebater가 항상 사람의 반대편으로 맞춘다.
+  const humanIds = Object.keys(room.participants).filter(id => !room.participants[id].isAI);
+  humanIds.forEach((id, idx) => {
     if (!room.participants[id].team) {
       room.participants[id].team = idx % 2 === 0 ? 'pro' : 'con';
     }
   });
+  syncAiDebater(room);
 
   room.phase = 'debate';
   room.debateIndex = 0;
@@ -750,6 +863,16 @@ app.post('/api/rooms/:code/advance-phase', async (req, res) => {
     return;
   }
 
+  advanceDebatePhase(code);
+  res.json(rooms.get(code));
+});
+
+// 단계 전환 본체. 타이머 만료, 진행자의 '다음 순서' 버튼,
+// 그리고 입론의 "이상입니다" 종료 선언이 모두 이 함수를 통해 단계를 넘긴다.
+function advanceDebatePhase(code: string) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'debate') return;
+
   const nextIndex = room.debateIndex + 1;
   if (nextIndex >= DEBATE_PHASES.length) {
     // 5분이 끝나면 AI 재판관이 누가 이겼는지 판결
@@ -761,7 +884,6 @@ app.post('/api/rooms/:code/advance-phase', async (req, res) => {
       ts: Date.now(),
     });
     broadcastRoom(code);
-    res.json(room);
 
     // Trigger AI judge
     triggerAiJudge(code);
@@ -808,14 +930,13 @@ app.post('/api/rooms/:code/advance-phase', async (req, res) => {
     }
 
     broadcastRoom(code);
-    res.json(room);
 
     // If current phase team is AI, trigger speech
     setTimeout(() => {
       triggerAiDebaterSpeech(code, nextIndex);
     }, 1500);
   }
-});
+}
 
 // Ask AI Coach during Prep phase (1:1 질문 및 브레인스토밍 대화)
 app.post('/api/rooms/:code/prep-ask', async (req, res) => {
@@ -882,14 +1003,21 @@ app.post('/api/rooms/:code/message', (req, res) => {
     return;
   }
 
-  // Turn check:
-  // If solo, allow speaking freely in any phase for practice/testing.
-  // If multiple students are in room, enforce turns according to curPhase.team.
-  const isSolo = Object.keys(room.participants).length <= 1;
-  if (room.phase === 'debate' && !isSolo) {
+  // 발언 차단 규칙 (반론 단계에서는 절대 막지 않는다):
+  // - AI 토론자와의 1:1 토론이면 어떤 단계에서도 막지 않는다.
+  // - 반론 단계는 자유 토론이므로 사람끼리라도 막지 않는다.
+  // - 사람끼리 진행하는 입론 단계에서만 순서를 지킨다.
+  const hasAiDebater = Object.values(room.participants).some(p => p.isAI);
+  const humanCount = Object.values(room.participants).filter(p => !p.isAI).length;
+  if (
+    room.phase === 'debate' &&
+    !hasAiDebater &&
+    humanCount > 1 &&
+    isOpeningPhase(room.debateIndex)
+  ) {
     const curPhase = DEBATE_PHASES[room.debateIndex];
     if (curPhase && curPhase.team !== team) {
-      res.status(403).json({ error: '현재 상대 팀의 발언 순서입니다.' });
+      res.status(403).json({ error: '현재 상대 팀의 입론 순서입니다. 반론 단계에서는 자유롭게 발언할 수 있습니다.' });
       return;
     }
   }
@@ -927,6 +1055,36 @@ app.post('/api/rooms/:code/message', (req, res) => {
 
   broadcastRoom(code);
   res.json(room);
+
+  // 실격 등으로 토론이 끝났으면 턴 처리는 하지 않는다.
+  if (room.phase !== 'debate') return;
+
+  const curPhase = DEBATE_PHASES[room.debateIndex];
+  const isHuman = !participant.isAI;
+
+  if (
+    isHuman &&
+    isOpeningPhase(room.debateIndex) &&
+    curPhase &&
+    curPhase.team === team &&
+    isOpeningEndSignal(cleanText)
+  ) {
+    // "이상입니다" = 입론 종료 선언. 사용자 턴을 닫고 다음 순서(AI 입론)로 넘긴다.
+    room.messages.push({
+      sys: true,
+      senderName: '⚖️ AI 재판관',
+      text: `⚖️ [AI 재판관] "${team === 'pro' ? '찬성' : '반대'}측 입론이 끝났습니다. 다음 순서로 넘어가겠습니다."`,
+      ts: Date.now() + 1,
+    });
+    broadcastRoom(code);
+    setTimeout(() => advanceDebatePhase(code), 600);
+    return;
+  }
+
+  if (isHuman && isRebuttalPhase(room.debateIndex)) {
+    // 반론 단계: 사용자가 말할 때마다 AI가 이어서 답한다 (여러 번 주고받기).
+    triggerAiRebuttalReply(code, cleanText, team);
+  }
 });
 
 // Trigger AI Judge function

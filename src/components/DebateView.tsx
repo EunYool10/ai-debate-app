@@ -35,9 +35,18 @@ export const DebateView: React.FC<DebateViewProps> = ({
   const curPhase = DEBATE_PHASES[room.debateIndex] || DEBATE_PHASES[0];
   const myParticipant = room.participants[clientId];
   const myTeam = myParticipant?.team;
-  const isSolo = Object.keys(room.participants || {}).length <= 1;
+  // AI 토론자가 참가자로 잡히면서 isSolo가 false가 되고, 그 탓에 사용자 입력이
+  // 잠기던 문제를 제거한다. 반론 단계는 자유 토론이고, AI와 1:1로 붙는 동안에는
+  // 어떤 단계에서도 입력창을 막지 않는다.
+  const participantList = Object.values(room.participants || {});
+  const hasAiDebater = participantList.some(p => p.isAI);
+  const humanCount = participantList.filter(p => !p.isAI).length;
   const isMyTurn = Boolean(myTeam && curPhase && curPhase.team === myTeam);
-  const canSend = isSolo ? Boolean(myTeam) : isMyTurn;
+  const isOpeningStage = room.debateIndex === 0 || room.debateIndex === 1;
+  const isRebuttalStage = room.debateIndex >= 2;
+  // 사람끼리 진행하는 입론 단계에서만 순서를 지킨다. 그 외에는 항상 입력 가능.
+  const turnLocked = !hasAiDebater && humanCount > 1 && isOpeningStage && !isMyTurn;
+  const canSend = Boolean(myTeam) && !turnLocked;
   const hasTriggeredAdvanceRef = useRef(false);
 
   useEffect(() => {
@@ -244,6 +253,21 @@ export const DebateView: React.FC<DebateViewProps> = ({
 
         {/* Message Input Box */}
         <form onSubmit={handleSend} className="mt-3 flex flex-col gap-2">
+          {isOpeningStage && isMyTurn && (
+            <div
+              className="flex items-start gap-2 text-xs rounded-xl px-3 py-2 border"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent) 8%, var(--card))',
+                borderColor: 'color-mix(in srgb, var(--accent) 30%, transparent)',
+                color: 'var(--ink)',
+              }}
+            >
+              <CheckSquare size={14} className="mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
+              <span>
+                입론을 마치면 <strong>"이상입니다"</strong> 라고 입력하세요. 내 차례가 끝나고 AI 토론자의 입론으로 넘어갑니다.
+              </span>
+            </div>
+          )}
           <div className="flex gap-2">
             <input
               type="text"
@@ -251,11 +275,13 @@ export const DebateView: React.FC<DebateViewProps> = ({
               onChange={e => setInputText(e.target.value)}
               disabled={!canSend}
               placeholder={
-                isSolo
-                  ? `${myTeam === 'pro' ? '찬성' : '반대'}측 발언을 입력하세요 (혼자 연습 모드: 자유 발언 가능)`
-                  : isMyTurn
-                  ? `${myTeam === 'pro' ? '찬성' : '반대'}측 발언을 입력하세요 (Enter로 전송)`
-                  : `현재 ${curPhase.team === 'pro' ? '찬성측' : '반대측'} 순서입니다 (대기 중)`
+                turnLocked
+                  ? `현재 ${curPhase.team === 'pro' ? '찬성측' : '반대측'} 입론 순서입니다 (대기 중)`
+                  : isRebuttalStage
+                  ? '반박·질문·근거를 자유롭게 입력하세요 (Enter로 전송)'
+                  : isOpeningStage && isMyTurn
+                  ? '입론을 입력하세요. 마치면 "이상입니다" 라고 입력하면 됩니다.'
+                  : `${myTeam === 'pro' ? '찬성' : '반대'}측 발언을 입력하세요 (Enter로 전송)`
               }
               className="flex-1 p-3 rounded-xl border text-sm outline-none transition-all focus:ring-2 disabled:opacity-50 disabled:cursor-not-allowed"
               style={{
@@ -284,12 +310,14 @@ export const DebateView: React.FC<DebateViewProps> = ({
               >
                 {myTeam === 'pro' ? '찬성측' : '반대측'}
               </span>
-              {isSolo ? (
-                <span className="font-bold text-blue-600 dark:text-blue-400">● 1인 연습 모드 (자유 발언)</span>
-              ) : isMyTurn ? (
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">● 발언 가능</span>
+              {turnLocked ? (
+                <span style={{ color: 'var(--sub)' }}>○ 상대팀 입론 순서</span>
+              ) : isRebuttalStage ? (
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">● 자유 반론 (언제든 발언 가능)</span>
+              ) : isOpeningStage && isMyTurn ? (
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">● 입론 발언 가능</span>
               ) : (
-                <span style={{ color: 'var(--sub)' }}>○ 상대팀 발언 순서</span>
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">● 발언 가능</span>
               )}
             </div>
 
