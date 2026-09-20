@@ -1,0 +1,6 @@
+{
+  "name": "10분 토론",
+  "description": "실시간 찬반 토론, 10분 준비 타이머, AI 배경지식 정리 및 AI 재판관 판결을 지원하는 토론 플랫폼",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
