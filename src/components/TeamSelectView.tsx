@@ -49,7 +49,8 @@ export const TeamSelectView: React.FC<TeamSelectViewProps> = ({
           주제를 확인한 후, 본인이 참여할 <strong>찬성 또는 반대</strong> 입장을 직접 선택하세요.
           <br />
           <span className="text-[11px] font-medium opacity-90 text-purple-600 dark:text-purple-300">
-            🤖 참여자가 찬성을 선택하면 AI 토론자가 반대팀으로 자동 강제 참여하여 토론이 준비됩니다.
+            🤖 내가 <strong>찬성</strong>을 고르면 AI 토론자가 <strong>반대</strong>로, <strong>반대</strong>를 고르면 AI가{' '}
+            <strong>찬성</strong>으로 자동 배정됩니다. AI의 입장은 따로 고르지 않습니다.
           </span>
         </p>
 
