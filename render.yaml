@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: ai-debate-app
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # Set the actual value in the Render dashboard (Environment tab).
+      # sync:false keeps the secret out of this file and out of git.
+      - key: GEMINI_API_KEY
+        sync: false
